@@ -6,7 +6,7 @@ import sys
 from . import annotator, indexer, parsing
 from .config import resolve_vault
 from .resources import RESOURCES, VERSION, resource_text
-from .syncer import sync
+from .syncer import TARGETS, sync
 from .user_sync import sync_user
 
 
@@ -23,7 +23,8 @@ def main(argv: list[str] | None = None) -> int:
     show.add_argument("resource", choices=list(RESOURCES))
     deploy = commands.add_parser("sync", help="预览或同步受管入口和正式模板")
     deploy.add_argument("--scope", choices=["user", "project"], default=None, help="默认 user；项目同步必须显式 --scope project")
-    deploy.add_argument("--target", choices=["all", "antigravity", "codex", "claude"], default="all")
+    deploy.add_argument("--target", choices=TARGETS, default="all",
+                        help="agents 只安装 .agents/skills，all 另建客户端兼容链接")
     deploy.add_argument("--check", action="store_true", help="只预览，待写入时退出码为 1")
     indexer.register(commands.add_parser("index", help="重建文献台账、登记精读笔记"))
     parsing.register(commands.add_parser("parse", help="按 Zotero 标题、附件 key 或 PDF 路径取材，按需使用 MinerU"))

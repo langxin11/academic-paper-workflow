@@ -2,28 +2,45 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 import difflib
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
+import stat
 import tempfile
 
 from .resources import VERSION, resource_text
 
 
 _MANIFEST = ".paper-flow/manifest.json"
-_ENTRY = ".agents/skills/paper-note/SKILL.md"
-_CLAUDE = ".claude/skills/paper-note/SKILL.md"
-_ONE_PAGER_ENTRY = ".agents/skills/paper-one-pager/SKILL.md"
-_ONE_PAGER_CLAUDE = ".claude/skills/paper-one-pager/SKILL.md"
 _TEMPLATE = "Templates/文献精读模板.md"
-_MANAGED = {_ENTRY, _CLAUDE, _ONE_PAGER_ENTRY, _ONE_PAGER_CLAUDE, _TEMPLATE}
+SHARED = ".agents/skills"
+ENTRIES = {"paper-note": "agent-entry", "paper-one-pager": "one-pager-entry"}
+# Only these exact directories can be aliases. Never link a whole client's skills root.
+PROJECT_LINKS = {"claude": ".claude/skills"}
+USER_LINKS = {**PROJECT_LINKS, "antigravity": ".gemini/config/skills"}
+TARGETS = ("all", "agents", "codex", "antigravity", "claude")
 
 
 class SyncError(Exception):
     """An unsafe or invalid sync request."""
+
+
+def _aliases(target: str, clients: dict[str, str]) -> dict[str, str]:
+    if target not in TARGETS:
+        raise SyncError(f"Unknown sync target: {target}")
+    return {
+        f"{directory}/{skill}": f"{SHARED}/{skill}"
+        for client, directory in clients.items() if target in ("all", client)
+        for skill in ENTRIES
+    }
+
+
+def _entries(render: Callable[[str], bytes]) -> dict[str, bytes]:
+    return {f"{SHARED}/{skill}/SKILL.md": render(resource) for skill, resource in ENTRIES.items()}
 
 
 def _canonical(data: bytes) -> bytes:
@@ -35,6 +52,16 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(_canonical(data)).hexdigest()
 
 
+def _is_link(path: Path) -> bool:
+    # Path.is_junction() is unavailable on the supported Python 3.11.
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return (stat.S_ISLNK(info.st_mode) or
+            (os.name == "nt" and info.st_reparse_tag == stat.IO_REPARSE_TAG_MOUNT_POINT))
+
+
 def _path(root: Path, relative: str) -> Path:
     parts = PurePosixPath(relative).parts
     if not parts or PurePosixPath(relative).is_absolute() or any(p in {".", ".."} or ":" in p or "\\" in p for p in parts):
@@ -42,7 +69,7 @@ def _path(root: Path, relative: str) -> Path:
     current = root
     for part in parts:
         current = current / part
-        if current.is_symlink() or (hasattr(current, "is_junction") and current.is_junction()):
+        if _is_link(current):
             raise SyncError(f"Refusing a symlink or junction: {relative}")
         if not current.resolve().is_relative_to(root):
             raise SyncError(f"Path leaves the Vault: {relative}")
@@ -56,7 +83,75 @@ def _read(path: Path) -> bytes | None:
         return None
 
 
-def _manifest(root: Path, manifest_name: str = _MANIFEST, managed=None) -> dict:
+def _alias_path(root: Path, alias: str) -> Path:
+    directory, name = alias.rsplit("/", 1)
+    return _path(root, directory) / name
+
+
+def _linked(root: Path, alias: str, source: str) -> bool:
+    """Accept only a direct reference to the designated skill, never a chain."""
+    path = _alias_path(root, alias)
+    if not _is_link(path):
+        return False
+    target = os.readlink(path)
+    if os.name == "nt":
+        target = target.removeprefix("\\\\?\\")
+    if Path(os.path.abspath(path.parent / target)) != _path(root, source) or path.resolve() != root / source:
+        raise SyncError(f"CONFLICT {alias}: link points elsewhere; preserved.")
+    return True
+
+
+def _alias_state(root: Path, alias: str, source: str, record: dict) -> str:
+    if _linked(root, alias, source):
+        return "LINKED"
+    path = _path(root, alias)
+    if not path.exists():
+        return "LINK"
+    if not path.is_dir():
+        raise SyncError(f"CONFLICT {alias}: expected a skill directory; preserved.")
+    entry = _path(root, f"{alias}/SKILL.md")
+    if (set(path.iterdir()) != {entry} or not entry.is_file()
+            or _digest(entry.read_bytes()) not in (record.get("sha256"), record.get("pending_sha256"))):
+        raise SyncError(f"CONFLICT {alias}: unmanaged, edited or additional content; preserved.")
+    return "MIGRATE"
+
+
+def _make_link(source: Path, staged: Path, parent: Path) -> None:
+    if os.name == "nt":
+        # NTFS directory junctions work without Developer Mode or symlink privileges.
+        import _winapi
+        _winapi.CreateJunction(str(source), str(staged))
+    else:
+        staged.symlink_to(os.path.relpath(source, parent), target_is_directory=True)
+
+
+def _install_link(root: Path, alias: str, source: str, state: str, record: dict) -> None:
+    path = _alias_path(root, alias)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    managed = _path(root, ".paper-flow")
+    # Stage outside skill discovery. If link creation fails, the old entry stays live.
+    with tempfile.TemporaryDirectory(dir=managed, prefix="link-") as tmp:
+        staged = Path(tmp) / path.name
+        _make_link(_path(root, source), staged, path.parent)
+        if _alias_state(root, alias, source, record) != state:
+            raise SyncError(f"File changed during sync; preserved: {alias}")
+        backup = None
+        if state == "MIGRATE":
+            client = PurePosixPath(alias).parts[0].lstrip(".")
+            saved = Path(tempfile.mkdtemp(dir=managed, prefix=f"previous-skill-{client}-"))
+            backup = saved / path.name
+            _path(root, alias).rename(backup)
+        try:
+            staged.rename(path)
+        except OSError:
+            if backup is not None and not os.path.lexists(path):
+                backup.rename(path)
+            raise
+        if backup is not None:
+            print(f"BACKUP {alias} -> {backup}")
+
+
+def _manifest(root: Path, manifest_name: str, managed: set[str], aliases: dict[str, str]) -> dict:
     raw = _read(_path(root, manifest_name))
     if raw is None:
         return {"schema_version": 1, "files": {}}
@@ -65,9 +160,12 @@ def _manifest(root: Path, manifest_name: str = _MANIFEST, managed=None) -> dict:
         if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or not isinstance(manifest.get("files"), dict):
             raise ValueError("unsupported manifest schema")
         for name, record in manifest["files"].items():
-            if name not in (_MANAGED if managed is None else managed) or not isinstance(record, dict):
+            if name not in managed or not isinstance(record, dict):
                 raise ValueError("unknown managed file or invalid record")
-            _path(root, name)
+            # Retry after interruption between installing a link and retiring its old hash.
+            directory = name.removesuffix("/SKILL.md")
+            if directory not in aliases or not _linked(root, directory, aliases[directory]):
+                _path(root, name)
             for field in ("sha256", "pending_sha256"):
                 value = record.get(field)
                 if value is not None and (not isinstance(value, str) or len(value) != 64 or any(c not in "0123456789abcdef" for c in value)):
@@ -141,26 +239,23 @@ def _lock(root: Path, lock_name: str = ".paper-flow/sync.lock"):
                     fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
 
 
-def _desired(target: str) -> dict[str, bytes]:
-    if target not in {"all", "codex", "claude", "antigravity"}:
-        raise SyncError(f"Unknown sync target: {target}")
-    entry = _canonical(resource_text("agent-entry").replace("{{VERSION}}", str(VERSION)).encode("utf-8"))
-    one_pager = _canonical(resource_text("one-pager-entry").replace("{{VERSION}}", str(VERSION)).encode("utf-8"))
-    files = {_TEMPLATE: _canonical(resource_text("note-template").encode("utf-8"))}
-    if target in {"all", "codex", "antigravity"}:
-        files[_ENTRY] = entry
-        files[_ONE_PAGER_ENTRY] = one_pager
-    if target in {"all", "claude"}:
-        files[_CLAUDE] = entry
-        files[_ONE_PAGER_CLAUDE] = one_pager
-    return files
-
-
-def _run(root: Path, desired: dict[str, bytes], check: bool, *, manifest_name: str = _MANIFEST, managed=None) -> int:
+def _run(root: Path, desired: dict[str, bytes], check: bool, *, target: str,
+         manifest_name: str = _MANIFEST) -> int:
+    clients = PROJECT_LINKS if manifest_name == _MANIFEST else USER_LINKS
+    all_aliases = _aliases("all", clients)
+    selected = _aliases(target, clients)
+    managed = set(desired) | {f"{alias}/SKILL.md" for alias in all_aliases}
     manifest_path = _path(root, manifest_name)
     original_manifest = _read(manifest_path)
-    manifest = _manifest(root, manifest_name, managed)
+    manifest = _manifest(root, manifest_name, managed, all_aliases)
     records = manifest["files"]
+    links = []
+    for alias, source in selected.items():
+        legacy = f"{alias}/SKILL.md"
+        state = _alias_state(root, alias, source, records.get(legacy, {}))
+        if state != "LINKED" or legacy in records:
+            print(f"{state} {alias} -> {source}")
+            links.append((alias, source, state, legacy))
     actions = []
     conflicts = False
     for relative, content in desired.items():
@@ -187,11 +282,11 @@ def _run(root: Path, desired: dict[str, bytes], check: bool, *, manifest_name: s
     if conflicts:
         print("Sync stopped: resolve local conflicts before applying changes.")
         return 2
-    if not actions:
+    if not actions and not links:
         print("Sync clean: all selected files are current; no files written.")
         return 0
     if check:
-        print(f"Sync pending: {len(actions)} selected file(s) need installation or tracking; check made no changes.")
+        print(f"Sync pending: {len(actions)} file(s), {len(links)} link(s); check made no changes.")
         return 1
 
     # Journal the *next* hash before changing a file. After an interruption, either
@@ -220,7 +315,15 @@ def _run(root: Path, desired: dict[str, bytes], check: bool, *, manifest_name: s
         committed = _json_bytes(manifest)
         _replace(root, manifest_name, committed, manifest_bytes)
         manifest_bytes = committed
-    print(f"Sync complete: wrote {writes} content file(s); updated managed hashes.")
+    for alias, source, state, legacy in links:
+        if state != "LINKED":
+            _install_link(root, alias, source, state, records.get(legacy, {}))
+        if legacy in records:
+            del records[legacy]
+            committed = _json_bytes(manifest)
+            _replace(root, manifest_name, committed, manifest_bytes)
+            manifest_bytes = committed
+    print(f"Sync complete: wrote {writes} content file(s); reconciled {len(links)} link(s).")
     return 0
 
 
@@ -234,11 +337,15 @@ def sync(vault: Path, target: str, check: bool) -> int:
         root = Path(vault).expanduser().resolve(strict=True)
         if not root.is_dir():
             raise SyncError(f"Vault is not a directory: {root}")
-        desired = _desired(target)
+        def render(key: str) -> bytes:
+            return _canonical(resource_text(key).replace("{{VERSION}}", str(VERSION)).encode("utf-8"))
+
+        desired = _entries(render)
+        desired[_TEMPLATE] = _canonical(resource_text("note-template").encode("utf-8"))
         if check:
-            return _run(root, desired, True)
+            return _run(root, desired, True, target=target)
         with _lock(root):
-            return _run(root, desired, False)
+            return _run(root, desired, False, target=target)
     except (SyncError, OSError, UnicodeError, ValueError) as exc:
         print(f"Sync error: {exc}")
         return 2

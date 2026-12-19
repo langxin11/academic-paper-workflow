@@ -41,9 +41,20 @@ uv run --project "$PAPER_FLOW_ENGINE" --locked paper-flow show note-prompt
 
 ### 入口与资源
 
-运行 `paper-flow sync --scope user` 将精读与一图流入口安装到当前用户。Codex 读取 `~/.agents/skills/paper-note/` 与 `paper-one-pager/`，Claude Code 读取 `~/.claude/skills/paper-note/` 与 `paper-one-pager/`，Antigravity 读取 `~/.gemini/config/skills/paper-note/` 与 `paper-one-pager/`。同步清单在 `~/.paper-flow/user-manifest.json`。重启客户端后，从任意 Vault 调用精读或一图流，入口会给出本机引擎命令。
+在仓库维护 `core/agent-entry.md`（精读）与 `core/one-pager-entry.md`（一图流）。运行 `paper-flow sync --scope user` 后，两份本机入口统一在 `~/.agents/skills/paper-note/` 和 `~/.agents/skills/paper-one-pager/`，含本机引擎启动命令。规范、提示词和模板由引擎按需提供。请在源仓库修改入口，同步后重载客户端技能。
 
-共享仓库确有项目级需求时，使用 `paper-flow --vault "<Vault>" sync --scope project`。该模式会写入项目入口、正式模板和项目同步清单。
+| 同步目标 | 用户级行为 |
+|---|---|
+| `--target agents` 或 `--target codex` | 仅写共享目录。Codex、Gemini CLI、Antigravity App 和 CLI 可直接发现。 |
+| `--target claude` | 同步共享目录，另在 `~/.claude/skills/` 建两个技能目录链接。 |
+| `--target antigravity` | 同步共享目录，另在 `~/.gemini/config/skills/` 建两个目录链接，兼容独立 IDE。 |
+| `--target all`（默认） | 同步共享目录并检查两组兼容链接。 |
+
+首次升级请先运行 `paper-flow sync --scope user --check`，再去掉 `--check` 执行迁移。只有清单 `~/.paper-flow/user-manifest.json` 已记录哈希、内容未被手改且目录仅含 SKILL.md 的旧副本才会迁移。原目录移入 `~/.paper-flow/previous-skill-*/` 备份。额外文件、未受管副本或指向别处的链接会阻止迁移。之后修改入口只要同步一次，链接会直接看到新内容。指定单个目标不会清理其他客户端尚未迁移的历史副本。
+
+Windows 使用目录联接（junction），其他平台使用相对目录符号链接。只链接这两个技能目录。Windows 联接绑定本机路径，迁移机器后需重新建立。无法创建链接时，可用 `--target agents` 只安装共享入口。
+
+共享仓库确有项目级需求时，使用 `paper-flow --vault "<Vault>" sync --scope project`。该模式只在项目的 `.agents/skills/` 保存技能内容，另写入正式模板与项目清单。`all` 和 `claude` 会为项目建立 Claude 兼容链接。跨设备共享建议指定 `--target agents`，避免携带本机目录联接。
 
 通过 `paper-flow show --help` 查看资源名。常用项包括 `spec`、`note-prompt`、`checklist`、`note-template`、`import-template`、`colors`、`one-pager-entry`、`one-pager-prompt` 和 `one-pager-template`。精读满足 `usefulness: 高`、`status: done` 且具备清晰方法或系统因果链时，会自动生成并首屏嵌入一图流；也可随时显式调用 `/paper-one-pager`。
 

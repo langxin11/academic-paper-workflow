@@ -109,12 +109,15 @@ class PhaseOneCLI(unittest.TestCase):
         template = self.run_cli("show", "note-template").stdout
         self.assertEqual((self.vault / TEMPLATE).read_text(encoding="utf-8").strip(),
                          template.strip())
+        self.assertTrue((self.vault / CLAUDE).samefile(self.vault / AGENTS))
+        self.assertTrue((self.vault / ONE_PAGER_CLAUDE).samefile(self.vault / ONE_PAGER_AGENTS))
 
     def test_individual_target_paths(self):
         for target, wanted, absent in (
             ("codex", (AGENTS, ONE_PAGER_AGENTS), (CLAUDE, ONE_PAGER_CLAUDE)),
             ("antigravity", (AGENTS, ONE_PAGER_AGENTS), (CLAUDE, ONE_PAGER_CLAUDE)),
-            ("claude", (CLAUDE, ONE_PAGER_CLAUDE), (AGENTS, ONE_PAGER_AGENTS)),
+            ("agents", (AGENTS, ONE_PAGER_AGENTS), (CLAUDE, ONE_PAGER_CLAUDE)),
+            ("claude", (CLAUDE, ONE_PAGER_CLAUDE, AGENTS, ONE_PAGER_AGENTS), ()),
         ):
             with self.subTest(target=target):
                 vault = self.make_vault(target)
