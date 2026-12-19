@@ -45,6 +45,27 @@ class IndexTests(unittest.TestCase):
             code = indexer.handler(args)
         return code, stdout.getvalue(), stderr.getvalue()
 
+    def test_abstract_guide_serves_both_indexes_without_managing_note_body(self):
+        note = self.note(body=(
+            "# 力矩与负载\n\n> [!abstract] 核心思想\n"
+            "> **摩擦上限**随负载变化。\n> 误差 | 降低。\n>\n> 补充段。\n\n"
+            "> [!NOTE] 文献一图流速览\n> ![图](assets/demo.png)\n\n## 实验\n正文。"
+        ))
+        original = note.read_bytes()
+        flags = ("--note", note.relative_to(self.vault).as_posix())
+        self.assertEqual(self.run_index(*flags)[0], 0)
+        for index in (self.output, self.target):
+            text = index.read_text(encoding="utf-8")
+            self.assertIn("摩擦上限随负载变化。 误差 &#124; 降低。", text)
+            self.assertNotIn("补充段", text)
+            self.assertNotIn("demo.png", text)
+        self.assertEqual(self.run_index(*flags, "--check")[0], 0)
+        self.assertEqual(original, note.read_bytes())
+
+    def test_empty_abstract_does_not_swallow_prose_or_legacy_guide(self):
+        text = "> [!abstract] 核心思想\n>\n\n正文。\n## 一句话\n已有导读。"
+        self.assertEqual(indexer.oneliner(text)[0], "已有导读。")
+
     def test_recursive_history_duplicates_and_stable_check(self):
         first = self.note("sub/相同 2025", body="> [!NOTE] 核心启发与复用价值\n> - **本质创新**：**看板机制** | 2 ms")
         second = self.note("other/相同 2025", metadata="year: '2024'\nproject:\n  - tactile-perception", body="## One-Sentence Take\n\n历史导读。")

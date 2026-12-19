@@ -5,7 +5,7 @@ description: >-
   “给X做笔记”“处理这篇文献”“close reading”“read and take notes”；
   也适用于“给PDF加批注”“划线”“标注原文”的证据与语义规划，
   以及有条件自动或按需生成“文献一图流”“论文单页速览”。使用本地 PDF 或 Zotero/MinerU 材料，
-  逐项核查证据、区分【笔记推断】并维护人工索引。支持可预检的六色 PDF 内嵌批注。
+  用一对一讲解的口吻带读者推导和读图，区分作者结论与个人思考，维护文献索引。支持可预检的六色 PDF 内嵌批注。
 ---
 
 # 文献工作流入口
@@ -56,6 +56,8 @@ paper-flow show one-pager-prompt
 paper-flow show one-pager-template
 ```
 
-按 note-prompt 完成实际材料核对、证据清单、首屏看板与五段渐进笔记、原文复核、受控 `project`/`tags` 填写和人工索引；图片存笔记同级无空格相对路径 `assets/<paper-slug>/`。工具层解析勘误回查 PDF 后静默修好，不写入正文。旧笔记保留组织。关键证据未闭环保留 `in-progress`，限定范围核实后才能 `done`；AI分析标 **【笔记推断】**。交付分别报告正文与索引结果。
+按 note-prompt 像当面给一位同学讲论文。用户认可过具体讲解时，优先保留那段讲解的场景、例子、节奏和推理顺序，核实后写成可以独立阅读的笔记。默认从一个能亲自判断的小问题开始，先试算，再看实测或反例，顺着疑问引入机制。把关键推导和读图过程留在正文。核查记录、阅读路线、例行页码不进正文。区分作者结论、教学示例和个人思考。
+
+遵循 spec 的受控元数据与证据要求。关键证据不足保留 `in-progress`，限定范围内核实后才能 `done`。只在明确要求重写时调整历史笔记结构，保留人工内容。正文与索引分别报告。
 
 写完笔记后用 `paper-flow --vault "<Vault>" index --note "<笔记的 Vault 相对路径>" --guide "<可检索的一句话导读>"` 登记人工入口并重建台账。需要写回 PDF 时先读色表及 `paper-flow annotate --help`，准备完整引文和稳定 ID，在目标 PDF 上运行 `annotate --pdf "<PDF>" --json "<计划>" --check`，核对定位后以相同参数去掉 `--check` 提交。按实际结果报告备份、跳过或失败项。详见 `paper-flow show note-prompt`。明确指定来源时可用 `parse --attachment-key <附件key>` 或 `parse --pdf <PDF>`，沿用同一材料复用策略。

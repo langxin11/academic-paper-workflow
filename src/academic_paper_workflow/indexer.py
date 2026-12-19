@@ -100,10 +100,25 @@ def cell(value: object) -> str:
 
 
 def oneliner(text: str) -> tuple[str, str]:
+    # The first paragraph of the reader-facing abstract doubles as the ledger guide.
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not re.fullmatch(r">\s*\[!abstract\][+-]?\s*核心思想\s*", line, re.I):
+            continue
+        paragraph = []
+        for quote in lines[i + 1:]:
+            if not quote.startswith(">"):
+                break
+            part = quote[1:].strip()
+            if not part and paragraph:
+                break
+            if part:
+                paragraph.append(part)
+        if paragraph:
+            return clean(" ".join(paragraph)), "核心思想"
     match = re.search(r"^>\s*-\s*\*\*本质创新[：:]?\*\*[：:]?\s*(.+)$", text, re.M)
     if match:
         return clean(match[1]), "30秒看板"
-    lines = text.splitlines()
     for headings, source in (({"一句话总结", "一句话", "One-Sentence Take", "One-Sentence Takeaways"}, "一句话"), ({"Summary", "摘要"}, "Summary 回退")):
         for i, line in enumerate(lines):
             if re.sub(r"^#+\s*", "", line.strip()) not in headings or not line.startswith("#"):
@@ -326,6 +341,6 @@ def register(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--check", action="store_true", help="预览总索引和登记更新；有待更新时返回 1")
     parser.add_argument("--note", metavar="PATH", help="登记单篇笔记，使用 Vault 相对路径")
     parser.add_argument("--index", metavar="PATH", help="已有人工索引，默认使用配置中的首个入口")
-    parser.add_argument("--guide", help="登记导读；缺省提取笔记看板或一句话")
+    parser.add_argument("--guide", help="登记导读；缺省提取核心思想或旧版导读")
     parser.add_argument("--backlog", metavar="REASON", help="登记到待补收录，附上待确认事项")
     parser.set_defaults(handler=handler)
